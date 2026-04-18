@@ -1,0 +1,12 @@
+{
+  "name": "warm-leads-docker-stack",
+  "private": true,
+  "description": "Корневые скрипты проксируют команды в frontend/",
+  "scripts": {
+    "build": "scripts/frontend.sh build",
+    "deploy": "scripts/deploy-stack.sh",
+    "dev": "scripts/frontend.sh dev",
+    "preview": "scripts/frontend.sh preview",
+    "install:frontend": "scripts/install-frontend.sh"
+  }
+}

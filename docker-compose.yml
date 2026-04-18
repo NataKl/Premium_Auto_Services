@@ -1,0 +1,122 @@
+# Стек: Nginx (единая точка входа), PostgreSQL, pgAdmin, Registry, Watchtower.
+# Backend добавьте позже — пример закомментирован внизу.
+#
+# Запуск: cd /root/docker-stack && docker compose --env-file .env up -d
+# Логи:   docker compose logs -f
+
+name: warm-leads-stack
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      # Статика SPA: каталог frontend/dist после `npm run build` (заглушка из nginx/html не используется)
+      - ./frontend/dist:/usr/share/nginx/html:ro
+    networks:
+      - web_net
+    depends_on:
+      - pgadmin
+      - backend
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - db_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      # Первый старт БД (initdb) может занять >30 с — без этого compose помечал postgres как unhealthy
+      start_period: 60s
+    # Порт 5432 наружу не публикуем — только сервисы в db_net
+
+  pgadmin:
+    image: dpage/pgadmin4:9
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      # Под-путь за Nginx (https://ваш-домен/pgadmin/)
+      PGADMIN_CONFIG_URL_PREFIX: '"/pgadmin"'
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    networks:
+      - web_net
+      - db_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  registry:
+    image: registry:2.8
+    restart: unless-stopped
+    environment:
+      REGISTRY_HTTP_SECRET: ${REGISTRY_HTTP_SECRET}
+      REGISTRY_AUTH: htpasswd
+      REGISTRY_AUTH_HTPASSWD_REALM: "Private Docker Registry"
+      REGISTRY_AUTH_HTPASSWD_PATH: /auth/htpasswd
+      # Для продакшена включите TLS (см. комментарий в README-registry.txt)
+      REGISTRY_HTTP_ADDR: 0.0.0.0:5000
+    volumes:
+      - registry_data:/var/lib/registry
+      - ./registry/auth:/auth:ro
+    ports:
+      # Внешний доступ для docker login / docker push с вашей машины
+      - "${REGISTRY_PORT:-5000}:5000"
+    networks:
+      - registry_net
+
+  # Образы :1.7.x встроили старый Docker API client (1.25) — с Docker Engine 29+ демон отвечает:
+  # "client version 1.25 is too old". Нужен свежий watchtower (latest или см. релизы на GitHub).
+  watchtower:
+    image: containrrr/watchtower:latest
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      WATCHTOWER_CLEANUP: "true"
+      WATCHTOWER_INCLUDE_RESTARTING: "true"
+      # Раскомментируйте, если нужно обновлять только помеченные контейнеры:
+      # WATCHTOWER_LABEL_ENABLE: "true"
+      # и добавьте label на сервисы: com.centurylinklabs.watchtower.enable=true
+    networks:
+      - registry_net
+
+  # Backend: без секции ports — на хост не пробрасывается, доступ только из сетей Docker (Nginx и т.д.).
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    networks:
+      - web_net
+      - db_net
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  pgadmin_data:
+  registry_data:
+
+networks:
+  web_net:
+    driver: bridge
+  db_net:
+    driver: bridge
+  registry_net:
+    driver: bridge
